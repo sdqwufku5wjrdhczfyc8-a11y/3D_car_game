@@ -1,0 +1,717 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>3D車のアスレチック</title>
+    <style>
+        body {
+            margin: 0;
+            overflow: hidden;
+            background-color: #87CEEB; /* 空の色 */
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            /* スマホでの誤操作（ズームやスクロール、テキスト選択）を防ぐ */
+            user-select: none;
+            -webkit-user-select: none;
+            touch-action: none;
+        }
+        #ui-container {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            pointer-events: none; /* UIの裏の3D画面をクリックできるようにする */
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            z-index: 20;
+        }
+        #message-box {
+            background: rgba(0, 0, 0, 0.7);
+            color: white;
+            padding: 30px 50px;
+            border-radius: 15px;
+            text-align: center;
+            pointer-events: auto; /* ボタンはクリックできるように */
+            display: none; /* 初期は非表示 */
+        }
+        h1 { margin: 0 0 10px 0; font-size: 36px; }
+        p { margin: 0 0 20px 0; font-size: 18px; color: #ddd; }
+        button {
+            padding: 12px 24px;
+            font-size: 20px;
+            font-weight: bold;
+            color: white;
+            background-color: #ff5722;
+            border: none;
+            border-radius: 8px;
+            cursor: pointer;
+            transition: background-color 0.2s;
+        }
+        button:hover { background-color: #e64a19; }
+        
+        #controls-info {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            background: rgba(255, 255, 255, 0.8);
+            padding: 15px;
+            border-radius: 10px;
+            font-weight: bold;
+            color: #333;
+            z-index: 5;
+        }
+
+        /* スマホ用コントローラーのスタイル */
+        #mobile-controls {
+            position: absolute;
+            bottom: 30px;
+            left: 0;
+            width: 100%;
+            display: flex;
+            justify-content: space-between;
+            padding: 0 30px;
+            box-sizing: border-box;
+            pointer-events: none;
+            z-index: 10;
+        }
+        .control-group {
+            display: flex;
+            gap: 15px;
+            pointer-events: auto;
+        }
+        .control-btn {
+            width: 70px;
+            height: 70px;
+            border-radius: 50%;
+            border: 3px solid rgba(0, 0, 0, 0.3);
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            font-size: 24px;
+            font-weight: bold;
+            color: #fff;
+            cursor: pointer;
+            box-shadow: 0 6px 10px rgba(0,0,0,0.3);
+            user-select: none;
+        }
+        .control-btn:active {
+            transform: scale(0.92);
+            box-shadow: 0 2px 5px rgba(0,0,0,0.5);
+        }
+        /* 各ボタンの色分け */
+        #btn-up { background-color: rgba(76, 175, 80, 0.85); border-radius: 15px; width: 80px;}
+        #btn-down { background-color: rgba(244, 67, 54, 0.85); border-radius: 15px; width: 80px;}
+        #btn-left, #btn-right { background-color: rgba(33, 150, 243, 0.85); }
+
+        /* スマホ画面の時はキーボード操作の説明を消す */
+        @media (max-width: 600px) {
+            #controls-info { display: none; }
+            #mobile-controls { padding: 0 10px; bottom: 20px;}
+            .control-btn { width: 60px; height: 60px; font-size: 20px;}
+            #btn-up, #btn-down { width: 70px; }
+        }
+    </style>
+    <!-- Three.js (3D描画) -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <!-- Cannon.js (物理演算) -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/cannon.js/0.6.2/cannon.min.js"></script>
+</head>
+<body>
+
+    <div id="controls-info">
+        🚗 操作方法<br>
+        [↑] [W] : アクセル<br>
+        [↓] [S] : バック / ブレーキ<br>
+        [←] [→] または [A] [D] : ハンドル
+    </div>
+
+    <!-- スマホ・マウス用 コントローラー -->
+    <div id="mobile-controls">
+        <div class="control-group">
+            <div class="control-btn" id="btn-left">◀</div>
+            <div class="control-btn" id="btn-right">▶</div>
+        </div>
+        <div class="control-group">
+            <div class="control-btn" id="btn-down" style="font-size: 14px;">▼<br>ﾌﾞﾚｰｷ</div>
+            <div class="control-btn" id="btn-up" style="font-size: 14px;">▲<br>ｱｸｾﾙ</div>
+        </div>
+    </div>
+
+    <div id="ui-container">
+        <div id="message-box">
+            <h1 id="result-title">ゲームオーバー</h1>
+            <p id="result-text">コースから落下しました</p>
+            <button id="retry-btn">リトライ</button>
+        </div>
+    </div>
+
+<script>
+    // === グローバル変数 ===
+    let scene, camera, renderer, world;
+    let carBody, carGroup; 
+    let physicsObjects = []; 
+    let debrisObjects = []; 
+    let isGameOver = false;
+    let isBroken = false; 
+
+    // トラップ用の配列
+    let movingWalls = [];
+    let windmills = [];
+
+    // キー入力状態
+    const keys = {
+        ArrowUp: false, ArrowDown: false, ArrowLeft: false, ArrowRight: false,
+        w: false, a: false, s: false, d: false
+    };
+
+    // UI要素
+    const messageBox = document.getElementById('message-box');
+    const resultTitle = document.getElementById('result-title');
+    const resultText = document.getElementById('result-text');
+    const retryBtn = document.getElementById('retry-btn');
+
+    // === BGM (Web Audio API) ===
+    let audioCtx;
+    let isBgmPlaying = false;
+    let nextNoteTime = 0;
+    let noteIndex = 0;
+
+    // ピコピコ音のメロディ（軽快なアルペジオ）
+    const melody = [
+        261.63, 329.63, 392.00, 523.25, 392.00, 329.63, // Cメジャー
+        349.23, 440.00, 523.25, 698.46, 523.25, 440.00  // Fメジャー
+    ];
+
+    function playNote(time) {
+        const osc = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+        osc.connect(gain);
+        gain.connect(audioCtx.destination);
+        
+        osc.type = 'square'; // レトロなピコピコ音
+        osc.frequency.value = melody[noteIndex];
+        
+        gain.gain.setValueAtTime(0.04, time); // 音量控えめ
+        gain.gain.exponentialRampToValueAtTime(0.001, time + 0.15);
+        
+        osc.start(time);
+        osc.stop(time + 0.15);
+        
+        noteIndex = (noteIndex + 1) % melody.length;
+    }
+
+    function scheduleBGM() {
+        if (!isBgmPlaying) return;
+        while (nextNoteTime < audioCtx.currentTime + 0.1) {
+            playNote(nextNoteTime);
+            nextNoteTime += 0.2; // テンポ（速さ）
+        }
+        requestAnimationFrame(scheduleBGM);
+    }
+
+    function initAudio() {
+        if (audioCtx) {
+            if (audioCtx.state === 'suspended') audioCtx.resume();
+            return;
+        }
+        const AudioContext = window.AudioContext || window.webkitAudioContext;
+        audioCtx = new AudioContext();
+        startBGM();
+    }
+
+    function startBGM() {
+        if(!audioCtx) return;
+        if(audioCtx.state === 'suspended') audioCtx.resume();
+        if(!isBgmPlaying) {
+            isBgmPlaying = true;
+            nextNoteTime = audioCtx.currentTime + 0.1;
+            scheduleBGM();
+        }
+    }
+
+    function stopBGM() {
+        isBgmPlaying = false;
+    }
+
+    // === モバイル（タッチ・マウス）コントロールの設定 ===
+    function setupMobileControls() {
+        const bindButton = (btnId, keyName) => {
+            const btn = document.getElementById(btnId);
+            
+            const startAction = (e) => {
+                e.preventDefault(); // スマホでのスクロールやダブルタップを防ぐ
+                keys[keyName] = true;
+                initAudio(); // ボタンを押した時にBGMが初期化＆再生される
+            };
+            const endAction = (e) => {
+                e.preventDefault();
+                keys[keyName] = false;
+            };
+
+            // スマホのタッチ対応
+            btn.addEventListener('touchstart', startAction, {passive: false});
+            btn.addEventListener('touchend', endAction, {passive: false});
+            // PCのマウスクリック対応
+            btn.addEventListener('mousedown', startAction);
+            btn.addEventListener('mouseup', endAction);
+            btn.addEventListener('mouseleave', endAction); // マウスが外れたら離した判定にする
+        };
+
+        bindButton('btn-up', 'ArrowUp');
+        bindButton('btn-down', 'ArrowDown');
+        bindButton('btn-left', 'ArrowLeft');
+        bindButton('btn-right', 'ArrowRight');
+    }
+
+    // 初回のキーボードや画面クリックでもBGMを開始
+    window.addEventListener('keydown', initAudio, { once: true });
+    window.addEventListener('mousedown', initAudio, { once: true });
+    window.addEventListener('touchstart', initAudio, { once: true });
+
+
+    // === 初期化処理 ===
+    function init() {
+        scene = new THREE.Scene();
+        scene.background = new THREE.Color(0x87CEEB); 
+
+        camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 2000);
+        
+        renderer = new THREE.WebGLRenderer({ antialias: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.shadowMap.enabled = true;
+        document.body.appendChild(renderer.domElement);
+
+        const ambientLight = new THREE.AmbientLight(0xffffff, 0.6); 
+        scene.add(ambientLight);
+        
+        const dirLight = new THREE.DirectionalLight(0xffffff, 0.8);
+        dirLight.position.set(0, 300, -140);
+        dirLight.castShadow = true;
+        
+        dirLight.shadow.camera.top = 400;
+        dirLight.shadow.camera.bottom = -400;
+        dirLight.shadow.camera.left = -400;
+        dirLight.shadow.camera.right = 400;
+        dirLight.shadow.camera.near = 0.1;
+        dirLight.shadow.camera.far = 1000;
+        dirLight.shadow.mapSize.width = 1024;
+        dirLight.shadow.mapSize.height = 1024;
+        dirLight.shadow.camera.updateProjectionMatrix();
+        scene.add(dirLight);
+
+        world = new CANNON.World();
+        world.gravity.set(0, -9.82, 0); 
+        world.broadphase = new CANNON.NaiveBroadphase();
+        world.solver.iterations = 10;
+        world.defaultContactMaterial.friction = 0.0;
+        world.defaultContactMaterial.restitution = 0.1;
+
+        createCar();
+        createCourse();
+
+        camera.position.set(0, 6, 12);
+
+        // 激突イベント
+        carBody.addEventListener("collide", function(e){
+            if(isBroken) return;
+            const relativeVelocity = e.contact.getImpactVelocityAlongNormal();
+            if(Math.abs(relativeVelocity) > 25) {
+                breakCar("激突して大破しました！💥");
+            }
+        });
+
+        setupMobileControls(); // UIボタンのセットアップ
+
+        window.addEventListener('resize', onWindowResize, false);
+        document.addEventListener('keydown', (e) => { if(keys.hasOwnProperty(e.key)) keys[e.key] = true; });
+        document.addEventListener('keyup',   (e) => { if(keys.hasOwnProperty(e.key)) keys[e.key] = false; });
+        retryBtn.addEventListener('click', resetGame);
+
+        animate();
+    }
+
+    function createBox(width, height, depth, x, y, z, mass, color, isGoal = false) {
+        const geometry = new THREE.BoxGeometry(width, height, depth);
+        const material = new THREE.MeshStandardMaterial({ color: color });
+        const mesh = new THREE.Mesh(geometry, material);
+        mesh.castShadow = true;
+        mesh.receiveShadow = true;
+        scene.add(mesh);
+
+        mesh.position.set(x, y, z);
+
+        const edges = new THREE.EdgesGeometry(geometry);
+        const line = new THREE.LineSegments(edges, new THREE.LineBasicMaterial({ color: 0x000000 }));
+        mesh.add(line);
+
+        const shape = new CANNON.Box(new CANNON.Vec3(width / 2, height / 2, depth / 2));
+        const body = new CANNON.Body({ mass: mass });
+        body.addShape(shape);
+        body.position.set(x, y, z);
+        world.addBody(body);
+
+        if(isGoal) body.isGoal = true;
+        physicsObjects.push({ mesh: mesh, body: body });
+
+        return { mesh, body };
+    }
+
+    // === 車を作成 ===
+    function createCar() {
+        carGroup = new THREE.Group();
+        scene.add(carGroup);
+
+        const carColor = 0xe74c3c; 
+        const windowColor = 0x2c3e50; 
+        const tireColor = 0x333333; 
+
+        const partsInfo = [
+            { w: 2.2, h: 0.6, d: 4.2, x: 0, y: 0.3, z: 0, c: carColor }, 
+            { w: 1.8, h: 0.8, d: 2.0, x: 0, y: 1.0, z: -0.5, c: windowColor }, 
+            { w: 0.4, h: 0.8, d: 0.8, x: 1.2, y: 0.4, z: -1.2, c: tireColor }, 
+            { w: 0.4, h: 0.8, d: 0.8, x: -1.2, y: 0.4, z: -1.2, c: tireColor }, 
+            { w: 0.4, h: 0.8, d: 0.8, x: 1.2, y: 0.4, z: 1.2, c: tireColor }, 
+            { w: 0.4, h: 0.8, d: 0.8, x: -1.2, y: 0.4, z: 1.2, c: tireColor }  
+        ];
+
+        partsInfo.forEach(p => {
+            const geo = new THREE.BoxGeometry(p.w, p.h, p.d);
+            const mat = new THREE.MeshStandardMaterial({ color: p.c });
+            const mesh = new THREE.Mesh(geo, mat);
+            mesh.position.set(p.x, p.y, p.z);
+            mesh.castShadow = true;
+            carGroup.add(mesh);
+            mesh.userData = p; 
+        });
+
+        const shape = new CANNON.Box(new CANNON.Vec3(1.1, 0.7, 2.1));
+        carBody = new CANNON.Body({
+            mass: 1000, 
+            type: CANNON.Body.DYNAMIC
+        });
+        carBody.addShape(shape, new CANNON.Vec3(0, 0.7, 0)); 
+        carBody.position.set(0, 2, 0); 
+        world.addBody(carBody);
+    }
+
+    // === 車がバラバラに壊れる演出 ===
+    function breakCar(reasonText) {
+        if (isBroken) return;
+        isBroken = true;
+        
+        carGroup.visible = false;
+        world.removeBody(carBody);
+
+        carGroup.children.forEach(mesh => {
+            const p = mesh.userData;
+            const dGeo = new THREE.BoxGeometry(p.w, p.h, p.d);
+            const dMat = new THREE.MeshStandardMaterial({ color: p.c });
+            const dMesh = new THREE.Mesh(dGeo, dMat);
+            dMesh.castShadow = true;
+            
+            const worldPos = new THREE.Vector3();
+            mesh.getWorldPosition(worldPos);
+            const worldQuat = new THREE.Quaternion();
+            mesh.getWorldQuaternion(worldQuat);
+
+            dMesh.position.copy(worldPos);
+            dMesh.quaternion.copy(worldQuat);
+            scene.add(dMesh);
+
+            const dShape = new CANNON.Box(new CANNON.Vec3(p.w/2, p.h/2, p.d/2));
+            const dBody = new CANNON.Body({ mass: 50 }); 
+            dBody.addShape(dShape);
+            dBody.position.copy(worldPos);
+            dBody.quaternion.copy(worldQuat);
+            
+            dBody.velocity.set(
+                (Math.random() - 0.5) * 30, 
+                Math.random() * 20 + 10,    
+                (Math.random() - 0.5) * 30  
+            );
+            dBody.angularVelocity.set(Math.random()*10, Math.random()*10, Math.random()*10); 
+
+            world.addBody(dBody);
+            debrisObjects.push({ mesh: dMesh, body: dBody });
+        });
+
+        gameOver(reasonText);
+    }
+
+    // === 動くギミック（トラップ）の作成関数 ===
+    function createMovingWall(x, y, z) {
+        const width = 6, height = 2, depth = 2; 
+        const geometry = new THREE.BoxGeometry(width, height, depth);
+        const material = new THREE.MeshStandardMaterial({ color: 0x9c27b0 }); 
+        const mesh = new THREE.Mesh(geometry, material);
+        mesh.castShadow = true; mesh.receiveShadow = true;
+        const edges = new THREE.EdgesGeometry(geometry);
+        mesh.add(new THREE.LineSegments(edges, new THREE.LineBasicMaterial({ color: 0x000000 })));
+        scene.add(mesh);
+
+        const shape = new CANNON.Box(new CANNON.Vec3(width/2, height/2, depth/2));
+        const body = new CANNON.Body({ mass: 0, type: CANNON.Body.KINEMATIC }); 
+        body.addShape(shape);
+        body.position.set(x, y, z);
+        world.addBody(body);
+
+        movingWalls.push({ mesh: mesh, body: body, startX: x, offset: Math.random() * Math.PI * 2 });
+        physicsObjects.push({ mesh: mesh, body: body });
+    }
+
+    function createSeesaw(x, y, z) {
+        const baseGeo = new THREE.BoxGeometry(4, 2, 2);
+        const baseMat = new THREE.MeshStandardMaterial({ color: 0x555555 });
+        const baseMesh = new THREE.Mesh(baseGeo, baseMat);
+        scene.add(baseMesh);
+        const baseShape = new CANNON.Box(new CANNON.Vec3(2, 1, 1));
+        const baseBody = new CANNON.Body({ mass: 0 });
+        baseBody.addShape(baseShape);
+        baseBody.position.set(x, y - 1, z);
+        world.addBody(baseBody);
+        physicsObjects.push({ mesh: baseMesh, body: baseBody });
+
+        const boardW = 6, boardH = 0.5, boardD = 20;
+        const boardGeo = new THREE.BoxGeometry(boardW, boardH, boardD);
+        const boardMat = new THREE.MeshStandardMaterial({ color: 0xffeb3b }); 
+        const boardMesh = new THREE.Mesh(boardGeo, boardMat);
+        const edges = new THREE.EdgesGeometry(boardGeo);
+        boardMesh.add(new THREE.LineSegments(edges, new THREE.LineBasicMaterial({ color: 0x000000 })));
+        boardMesh.castShadow = true; boardMesh.receiveShadow = true;
+        scene.add(boardMesh);
+
+        const boardShape = new CANNON.Box(new CANNON.Vec3(boardW/2, boardH/2, boardD/2));
+        const boardBody = new CANNON.Body({ mass: 800 }); 
+        boardBody.addShape(boardShape);
+        boardBody.position.set(x, y + 0.5, z);
+        world.addBody(boardBody);
+        physicsObjects.push({ mesh: boardMesh, body: boardBody });
+
+        const constraint = new CANNON.HingeConstraint(baseBody, boardBody, {
+            pivotA: new CANNON.Vec3(0, 1, 0),
+            pivotB: new CANNON.Vec3(0, -boardH/2, 0),
+            axisA: new CANNON.Vec3(1, 0, 0),
+            axisB: new CANNON.Vec3(1, 0, 0) 
+        });
+        world.addConstraint(constraint);
+    }
+
+    function createWindmill(x, y, z) {
+        const pillarGeo = new THREE.BoxGeometry(2, 8, 2);
+        const pillarMat = new THREE.MeshStandardMaterial({ color: 0x555555 });
+        const pillarMesh = new THREE.Mesh(pillarGeo, pillarMat);
+        const edgesP = new THREE.EdgesGeometry(pillarGeo);
+        pillarMesh.add(new THREE.LineSegments(edgesP, new THREE.LineBasicMaterial({ color: 0x000000 })));
+        scene.add(pillarMesh);
+        const pillarShape = new CANNON.Box(new CANNON.Vec3(1, 4, 1));
+        const pillarBody = new CANNON.Body({ mass: 0 });
+        pillarBody.addShape(pillarShape);
+        pillarBody.position.set(x, y + 4, z);
+        world.addBody(pillarBody);
+        physicsObjects.push({ mesh: pillarMesh, body: pillarBody });
+
+        const bladeL = 14, bladeW = 2, bladeD = 1;
+        const coreGeo = new THREE.BoxGeometry(bladeL, bladeW, bladeD);
+        const coreMat = new THREE.MeshStandardMaterial({ color: 0x00bcd4 }); 
+        const coreMesh = new THREE.Mesh(coreGeo, coreMat);
+        const edgesC = new THREE.EdgesGeometry(coreGeo);
+        coreMesh.add(new THREE.LineSegments(edgesC, new THREE.LineBasicMaterial({ color: 0x000000 })));
+        
+        const vBladeGeo = new THREE.BoxGeometry(bladeW, bladeL, bladeD);
+        const vBladeMesh = new THREE.Mesh(vBladeGeo, coreMat);
+        const edgesV = new THREE.EdgesGeometry(vBladeGeo);
+        vBladeMesh.add(new THREE.LineSegments(edgesV, new THREE.LineBasicMaterial({ color: 0x000000 })));
+        coreMesh.add(vBladeMesh); 
+        coreMesh.castShadow = true; coreMesh.receiveShadow = true;
+        scene.add(coreMesh);
+
+        const coreBody = new CANNON.Body({ mass: 0, type: CANNON.Body.KINEMATIC });
+        coreBody.addShape(new CANNON.Box(new CANNON.Vec3(bladeL/2, bladeW/2, bladeD/2)));
+        coreBody.addShape(new CANNON.Box(new CANNON.Vec3(bladeW/2, bladeL/2, bladeD/2))); 
+        coreBody.position.set(x, y + 4, z + 1.5); 
+        world.addBody(coreBody);
+        
+        physicsObjects.push({ mesh: coreMesh, body: coreBody });
+        windmills.push(coreBody);
+    }
+
+    // === コースの作成 ===
+    function createCourse() {
+        createBox(10, 1, 20, 0, -0.5, 0, 0, 0x555555);
+        createBox(3, 1, 30, 0, -0.5, -25, 0, 0xff8800);
+        createBox(10, 1, 20, 0, -0.5, -50, 0, 0x555555);
+
+        const ramp = createBox(8, 1, 15, 0, 2, -67, 0, 0xdd3333);
+        ramp.body.quaternion.setFromAxisAngle(new CANNON.Vec3(1, 0, 0), Math.PI / 8); 
+
+        createBox(14, 1, 40, 0, -2, -100, 0, 0x555555);
+        createMovingWall(0, 0, -85);
+        createMovingWall(0, 0, -100);
+        createMovingWall(0, 0, -115);
+
+        createBox(3, 1, 20, 0, -2, -130, 0, 0xff8800);
+        createBox(15, 1, 3, 6, -2, -141.5, 0, 0xff8800);
+        createBox(3, 1, 20, 12, -2, -153, 0, 0xff8800);
+
+        createSeesaw(12, -2, -173);
+
+        const ramp2 = createBox(8, 1, 30, 12, 1, -198, 0, 0xdd3333);
+        ramp2.body.quaternion.setFromAxisAngle(new CANNON.Vec3(1, 0, 0), Math.PI / 10); 
+
+        createBox(14, 1, 30, 12, 4, -225, 0, 0x555555);
+        createWindmill(12, 4, -225);
+
+        const ramp3 = createBox(10, 1, 20, 12, 7, -248, 0, 0xdd3333);
+        ramp3.body.quaternion.setFromAxisAngle(new CANNON.Vec3(1, 0, 0), Math.PI / 6);
+
+        createBox(40, 1, 60, 12, -5, -310, 0, 0x4CAF50, true);
+    }
+
+    // === 車の操縦ロジック ===
+    function updateCarControls() {
+        if (isGameOver || isBroken) return; 
+
+        const speed = 40; 
+        const reverseSpeed = 20; 
+        const turnSpeed = 4.5; 
+
+        const forward = new CANNON.Vec3(0, 0, -1);
+        carBody.quaternion.vmult(forward, forward);
+
+        let currentSpeed = 0;
+        if (keys.ArrowUp || keys.w) currentSpeed = speed;
+        if (keys.ArrowDown || keys.s) currentSpeed = -reverseSpeed;
+
+        if (currentSpeed !== 0) {
+            carBody.velocity.x += (forward.x * currentSpeed - carBody.velocity.x) * 0.1;
+            carBody.velocity.z += (forward.z * currentSpeed - carBody.velocity.z) * 0.1;
+        } else {
+            carBody.velocity.x *= 0.95;
+            carBody.velocity.z *= 0.95;
+        }
+
+        if (keys.ArrowLeft || keys.a) {
+            carBody.angularVelocity.y = turnSpeed;
+        } else if (keys.ArrowRight || keys.d) {
+            carBody.angularVelocity.y = -turnSpeed;
+        } else {
+            carBody.angularVelocity.y = 0; 
+        }
+
+        carBody.angularVelocity.x *= 0.5;
+        carBody.angularVelocity.z *= 0.5;
+    }
+
+    const timeStep = 1 / 60;
+    function animate() {
+        requestAnimationFrame(animate);
+
+        world.step(timeStep);
+        updateCarControls();
+
+        const time = Date.now() / 1000;
+        
+        movingWalls.forEach(wall => {
+            wall.body.position.x = wall.startX + Math.sin(time * 2 + wall.offset) * 6;
+        });
+
+        windmills.forEach(mill => {
+            mill.quaternion.setFromAxisAngle(new CANNON.Vec3(0, 0, 1), time * 1.5);
+        });
+
+        if (!isBroken) {
+            carGroup.position.copy(carBody.position);
+            carGroup.quaternion.copy(carBody.quaternion);
+        }
+
+        for (let i = 0; i < debrisObjects.length; i++) {
+            debrisObjects[i].mesh.position.copy(debrisObjects[i].body.position);
+            debrisObjects[i].mesh.quaternion.copy(debrisObjects[i].body.quaternion);
+        }
+
+        for (let i = 0; i < physicsObjects.length; i++) {
+            physicsObjects[i].mesh.position.copy(physicsObjects[i].body.position);
+            physicsObjects[i].mesh.quaternion.copy(physicsObjects[i].body.quaternion);
+        }
+
+        if (!isBroken) {
+            const relativeCameraOffset = new THREE.Vector3(0, 6, 12);
+            const cameraTargetPos = relativeCameraOffset.applyQuaternion(carGroup.quaternion).add(carGroup.position);
+            camera.position.lerp(cameraTargetPos, 0.1);
+            camera.lookAt(carGroup.position);
+        }
+
+        checkGameStatus();
+        renderer.render(scene, camera);
+    }
+
+    function checkGameStatus() {
+        if (isGameOver) return;
+
+        if (carBody.position.y < -20 && !isBroken) {
+            breakCar("コースから落下して大破しました！😱");
+            return;
+        }
+
+        if (carBody.position.z < -280 && carBody.position.y > -10 && carBody.position.y < 10) {
+             gameClear();
+        }
+    }
+
+    function gameOver(reason) {
+        isGameOver = true;
+        stopBGM(); // 失敗したら音楽を止める
+        resultTitle.innerText = "クラッシュ！💥";
+        resultTitle.style.color = "#ff5722";
+        resultText.innerText = reason;
+        messageBox.style.display = "block";
+    }
+
+    function gameClear() {
+        isGameOver = true;
+        stopBGM(); // クリア時も音楽を止める
+        resultTitle.innerText = "ゴールクリア！🏁";
+        resultTitle.style.color = "#4CAF50";
+        resultText.innerText = "素晴らしいドライビングテクニックです！";
+        messageBox.style.display = "block";
+    }
+
+    function resetGame() {
+        isGameOver = false;
+        isBroken = false;
+        messageBox.style.display = "none";
+
+        world.addBody(carBody);
+        carBody.position.set(0, 2, 0);
+        carBody.velocity.set(0, 0, 0);
+        carBody.angularVelocity.set(0, 0, 0);
+        carBody.quaternion.setFromAxisAngle(new CANNON.Vec3(0,1,0), 0);
+        carGroup.visible = true;
+
+        camera.position.set(0, 6, 12);
+        camera.lookAt(new THREE.Vector3(0, 0, 0));
+
+        debrisObjects.forEach(obj => {
+            scene.remove(obj.mesh);
+            world.removeBody(obj.body);
+        });
+        debrisObjects = [];
+
+        startBGM(); // リトライで音楽再開
+    }
+
+    function onWindowResize() {
+        camera.aspect = window.innerWidth / window.innerHeight;
+        camera.updateProjectionMatrix();
+        renderer.setSize(window.innerWidth, window.innerHeight);
+    }
+
+    init();
+
+</script>
+</body>
+</html>
